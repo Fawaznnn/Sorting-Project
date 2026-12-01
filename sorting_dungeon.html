@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sorting Dungeon</title>
+<style>
+  :root{--bg:#0f0f12;--panel:#1c1c22;--ink:#fff;--cyan:#00ffff;--red:#ff3c3c;--mag:#ff00ff;--blue:#3296ff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:Consolas,Menlo,monospace;min-height:100vh;display:flex;flex-direction:column}
+  header{padding:14px 20px;background:linear-gradient(90deg,#5014c8,#b414a0,#5014c8);display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  h1{margin:0 16px 0 0;font:900 28px Impact,Haettenschweiler,sans-serif;letter-spacing:1px}
+  input,select,button{font:inherit;font-size:15px;padding:8px 10px;border-radius:8px;border:2px solid var(--mag);background:#0a0a0c;color:var(--cyan)}
+  input{width:min(360px,100%)}
+  input:focus,select:focus,button:focus-visible{outline:2px solid var(--cyan);border-color:var(--cyan)}
+  button{cursor:pointer;color:#fff}
+  button:hover{background:#2a0a3a}
+  main{flex:1;display:flex;flex-wrap:wrap;min-height:0}
+  #stage{flex:1 1 560px;min-height:420px;position:relative}
+  canvas{position:absolute;inset:0;width:100%;height:100%}
+  aside{flex:0 0 280px;background:var(--panel);padding:16px;display:grid;gap:8px;align-content:start}
+  .stat{background:var(--blue);color:#000;border-radius:6px;padding:7px 10px;font-size:14px}
+  #msg{padding:6px 20px;color:#ffeb3b;font-size:14px;min-height:28px}
+  label{display:flex;align-items:center;gap:6px;font-size:14px}
+</style>
+</head>
+<body>
+<header>
+  <h1>SORTING DUNGEON</h1>
+  <input id="nums" placeholder="Numbers separated by spaces, or leave empty for random" aria-label="Numbers">
+  <select id="algo" aria-label="Algorithm">
+    <option>Insertion Sort</option><option>Bubble Sort</option>
+    <option>Selection Sort</option><option>Quick Sort</option>
+  </select>
+  <label>Speed <input id="speed" type="range" min="1" max="60" value="12" style="width:110px;padding:0"></label>
+  <button id="go">Start</button>
+  <button id="reset">New array</button>
+</header>
+<div id="msg">Type your own numbers or press New array for 20 random ones, then press Start.</div>
+<main>
+  <div id="stage"><canvas id="c"></canvas></div>
+  <aside id="stats"></aside>
+</main>
+<script>
+const COMPLEXITY = {
+  "Insertion Sort": ["O(n)", "O(n²)", "O(n²)", "O(1)"],
+  "Bubble Sort":    ["O(n²)", "O(n²)", "O(n²)", "O(1)"],
+  "Selection Sort": ["O(n²)", "O(n²)", "O(n²)", "O(1)"],
+  "Quick Sort":     ["O(n log n)", "O(n log n)", "O(n²)", "O(log n)"]
+};
+
+// Each algorithm is a generator that yields {hl, sw, step, swaps} after every step
+function* insertion(a){
+  let swaps=0, step=0;
+  for(let i=1;i<a.length;i++){
+    const key=a[i]; let j=i-1;
+    yield {hl:i, sw:null, step:++step, swaps};
+    while(j>=0 && a[j]>key){
+      a[j+1]=a[j]; swaps++;
+      yield {hl:j, sw:j+1, step:++step, swaps};
+      j--;
+    }
+    a[j+1]=key;
+    yield {hl:i, sw:null, step:++step, swaps};
+  }
+}
+function* bubble(a){
+  let swaps=0, step=0; const n=a.length;
+  for(let i=0;i<n;i++) for(let j=0;j<n-i-1;j++){
+    yield {hl:j, sw:j+1, step:++step, swaps};
+    if(a[j]>a[j+1]){
+      [a[j],a[j+1]]=[a[j+1],a[j]]; swaps++;
+      yield {hl:j, sw:j+1, step:++step, swaps};
+    }
+  }
+}
+function* selection(a){
+  let swaps=0, step=0; const n=a.length;
+  for(let i=0;i<n;i++){
+    let m=i;
+    for(let j=i+1;j<n;j++){
+      yield {hl:m, sw:j, step:++step, swaps};
+      if(a[j]<a[m]) m=j;
+    }
+    if(m!==i){
+      [a[i],a[m]]=[a[m],a[i]]; swaps++;
+      yield {hl:i, sw:m, step:++step, swaps};
+    }
+  }
+}
+function* quick(a){
+  let swaps=0, step=0; const stack=[[0,a.length-1]];
+  while(stack.length){
+    const [lo,hi]=stack.pop();
+    if(lo>=hi) continue;
+    const p=a[hi]; let i=lo-1;
+    for(let j=lo;j<hi;j++){
+      yield {hl:j, sw:hi, step:++step, swaps};
+      if(a[j]<p){
+        i++; [a[i],a[j]]=[a[j],a[i]]; swaps++;
+        yield {hl:i, sw:j, step:++step, swaps};
+      }
+    }
+    [a[i+1],a[hi]]=[a[hi],a[i+1]]; swaps++;
+    yield {hl:i+1, sw:hi, step:++step, swaps};
+    stack.push([lo,i],[i+2,hi]);
+  }
+}
+const GENS={"Insertion Sort":insertion,"Bubble Sort":bubble,"Selection Sort":selection,"Quick Sort":quick};
+
+const $=id=>document.getElementById(id);
+const cv=$("c"), ctx=cv.getContext("2d");
+let arr=[], gen=null, running=false, state={hl:null,sw:null,step:0,swaps:0}, t0=0, elapsed=0, last=0;
+
+function parseInput(){
+  const raw=$("nums").value.trim();
+  if(!raw) return Array.from({length:20},()=>1+Math.floor(Math.random()*100));
+  const v=raw.split(/[\s,]+/).map(Number);
+  if(v.some(x=>!Number.isFinite(x)||x<=0)){ $("msg").textContent="Use positive numbers only, for example: 12 5 40 3. Showing random numbers instead."; return null; }
+  if(v.length>60){ $("msg").textContent="Please use 60 numbers or fewer so the bars stay readable."; return null; }
+  return v;
+}
+function load(){
+  let v=parseInput();
+  if(!v) v=Array.from({length:20},()=>1+Math.floor(Math.random()*100));
+  else $("msg").textContent="Press Start to watch the sort.";
+  arr=v; gen=null; running=false; elapsed=0; state={hl:null,sw:null,step:0,swaps:0};
+  $("go").textContent="Start"; draw();
+}
+function fit(){
+  const r=cv.parentElement.getBoundingClientRect(), d=devicePixelRatio||1;
+  cv.width=r.width*d; cv.height=r.height*d; ctx.setTransform(d,0,0,d,0,0); draw();
+}
+function draw(){
+  const W=cv.clientWidth, H=cv.clientHeight, n=arr.length;
+  ctx.clearRect(0,0,W,H);
+  if(!n) return;
+  const max=Math.max(...arr), bw=(W-20)/n, top=30;
+  ctx.textAlign="center"; ctx.font=Math.max(10,Math.min(16,bw*0.5))+"px Consolas,Menlo,monospace";
+  arr.forEach((v,i)=>{
+    const h=v/max*(H-top-30), x=10+i*bw, f=v/max;
+    let col=`rgb(${50+205*f|0},${100+120*f|0},${255-200*f|0})`;
+    if(i===state.sw) col="#00ffff"; else if(i===state.hl) col="#ff3c3c";
+    ctx.fillStyle="#000"; ctx.fillRect(x+3,H-h+3,bw-3,h);
+    ctx.fillStyle=col; ctx.fillRect(x,H-h,bw-3,h);
+    ctx.fillStyle="#fff"; ctx.fillText(v,x+(bw-3)/2,H-h-6);
+  });
+  const name=$("algo").value, c=COMPLEXITY[name];
+  $("stats").innerHTML=[["Algorithm",name],["Step",state.step],["Swaps",state.swaps],
+    ["Best case",c[0]],["Avg case",c[1]],["Worst case",c[2]],
+    ["Extra space",c[3]],["Time",(elapsed/1000).toFixed(4)+"s"]]
+    .map(([k,v])=>`<div class="stat">${k}: ${v}</div>`).join("");
+}
+function loop(ts){
+  if(running){
+    const gap=1000/Number($("speed").value);
+    if(ts-last>=gap){
+      last=ts;
+      const r=gen.next();
+      if(r.done){ running=false; state.hl=state.sw=null; $("go").textContent="Start"; $("msg").textContent="Sorted. Press New array to try again."; }
+      else state=r.value;
+      elapsed=performance.now()-t0; draw();
+    }
+  }
+  requestAnimationFrame(loop);
+}
+$("go").onclick=()=>{
+  if(running){ running=false; $("go").textContent="Resume"; return; }
+  if(!gen){ gen=GENS[$("algo").value](arr); elapsed=0; }
+  t0=performance.now()-elapsed; running=true; $("go").textContent="Pause"; $("msg").textContent="Sorting…";
+};
+$("reset").onclick=load;
+$("algo").onchange=load;
+$("nums").addEventListener("keydown",e=>{ if(e.key==="Enter") load(); });
+addEventListener("resize",fit);
+load(); fit(); requestAnimationFrame(loop);
+</script>
+</body>
+</html>
